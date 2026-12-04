@@ -1,204 +1,180 @@
-# S2C-Completion
+# S2C-Completion: real-world object–CAD pairs from Scan2CAD
 
+> [!IMPORTANT]
+> **The code is at [github.com/kumarhiranya/caoa](https://github.com/kumarhiranya/caoa).** That repository holds
+> CAOA's official implementation: training, evaluation, the S2C-C benchmark, the trained models and the data,
+> including the S2C-Completion annotations. This repository keeps the annotation tool as it was used to make the
+> annotations, and is no longer maintained.
 
-**S2C-Completion** is a dataset and annotation toolkit for establishing ground-truth correspondences between real-world 3D point cloud instances from ScanNetv2 and their matching CAD models from ShapeNet, building on top of the [Scan2CAD](https://github.com/skanti/Scan2CAD) alignment dataset. Full code release coming soon!
+**Hiranya Garbha Kumar, Minhas Kamal, Balakrishnan Prabhakaran** · University at Albany, SUNY
 
----
+*International Conference on 3D Vision (3DV), 2026*
 
-## Table of Contents
+[![Code](https://img.shields.io/badge/code-kumarhiranya%2Fcaoa-181717?logo=github)](https://github.com/kumarhiranya/caoa)
+[![Paper](https://img.shields.io/badge/DOI-10.1109%2F3DV69130.2026.00047-blue)](https://doi.org/10.1109/3DV69130.2026.00047)
+[![arXiv](https://img.shields.io/badge/arXiv-2606.18429-b31b1b)](https://arxiv.org/abs/2606.18429)
+[![Models and data](https://zenodo.org/badge/DOI/10.5281/zenodo.24121532.svg)](https://doi.org/10.5281/zenodo.24121532)
 
-- [Overview](#overview)
-- [Dataset Structure](#dataset-structure)
-  - [Top-level Fields](#top-level-fields)
-  - [Per-Model Fields](#per-model-fields)
-- [Prerequisites & Environment Setup](#prerequisites--environment-setup)
-- [Annotation Tool](#annotation-tool)
-  - [Semi-Automatic Annotation (`annotator.py`)](#semi-automatic-annotation-annotatorpy)
-  - [Fully Manual Annotation (`object_completion_annotator.py`)](#fully-manual-annotation-object_completion_annotatorpy)
-  - [Merging Per-Scene Annotations (`combine_scene_annos.py`)](#merging-per-scene-annotations-combine_scene_annospy)
-- [Annotation Workflow](#annotation-workflow)
-- [Citation](#citation)
+![CAOA overview](https://raw.githubusercontent.com/kumarhiranya/caoa/master/docs/assets/teaser.png)
 
----
+**S2C-Completion (S2C-C)** was introduced with **CAOA: Completion-Assisted Object-CAD Alignment**. Scan2CAD aligns
+ShapeNet CAD models to the objects of ScanNet v2 scans. S2C-C adds, for each aligned model, the ScanNet instance it is
+aligned to. Each match gives a real-world pair: a partial, noisy scan of an object and a complete CAD model in a known
+9-DoF pose. CAOA uses these pairs to benchmark single-object completion and CAD alignment.
 
-## Overview
+- 1,506 ScanNet scenes and 14,225 Scan2CAD models. 11,152 models are matched to a ScanNet instance and 3,073 have no
+  match (`-1`).
+- CAOA uses the 8,527 matched pairs in its 8 evaluation classes, on ScanNet's official split: 6,663 train and
+  1,864 val.
 
-The S2C-Completion dataset augments Scan2CAD annotations with a `scannet_instance_id` field that links each aligned CAD model to its corresponding segmented instance in the ScanNet point cloud. This enables tasks such as **3D object completion**, where a partial scan of an object must be completed using a CAD model as a reference, and object 9-DoF pose estimation.
+## Where to find what
 
-The annotation toolkit supports two modes:
+| What | Where |
+|---|---|
+| CAOA code: completion (CAPCM), symmetry encoder (SEM), alignment (OCAM), CAD retrieval, the full pipeline, evaluation | [kumarhiranya/caoa](https://github.com/kumarhiranya/caoa) |
+| Trained models and data | Zenodo, [doi:10.5281/zenodo.24121532](https://doi.org/10.5281/zenodo.24121532) (see caoa's README) |
+| S2C-C annotations | built by caoa from Scan2CAD's annotations ([below](#getting-the-annotations)); also in this repository as `S2CCompletion_annotations.json` |
+| Annotation tool | this repository ([below](#annotation-tool)) |
+| Results, evaluation protocol | caoa's [`docs/RESULTS.md`](https://github.com/kumarhiranya/caoa/blob/master/docs/RESULTS.md) |
 
-| Mode | Script | Strategy |
-|------|--------|----------|
-| Semi-automatic | `annotator.py` | Overlap-based auto-matching with manual fallback |
-| Fully manual | `object_completion_annotator.py` | Interactive multi-candidate selection via colored visualization |
+## Getting the annotations
 
----
+The S2C-C annotations are Scan2CAD's `full_annotations.json` with one field added per aligned model,
+`scannet_instance_id`. CAOA's data archive ships those ids, and caoa's
+[`scripts/build_s2cc_annotations.py`](https://github.com/kumarhiranya/caoa/blob/master/scripts/build_s2cc_annotations.py)
+merges them into Scan2CAD's file. Get `full_annotations.json` from [Scan2CAD](https://github.com/skanti/Scan2CAD)
+under its terms, then:
 
-## Dataset Structure
+```bash
+git clone https://github.com/kumarhiranya/caoa.git && cd caoa
+scripts/download.sh data      # caoa_data_v1.tar.zst from Zenodo (134 MB), SHA-256 checked, extracted into data/
+uv run python scripts/build_s2cc_annotations.py --scan2cad <Scan2CAD>/full_annotations.json \
+    --instance-ids data/s2cc/s2cc_instance_ids.json --out data/s2cc/scan2cad_v2_completion_annotations.json
+```
 
-The main dataset file is `S2CCompletion_annotations.json`. It is a JSON dictionary keyed by **ScanNet scene ID** (e.g., `"scene0000_00"`).
+The result is byte-identical to this repository's `S2CCompletion_annotations.json`.
+
+## File format
+
+The annotation file is a JSON dictionary keyed by ScanNet scene ID (e.g. `"scene0000_00"`). Every field except
+`scannet_instance_id` is Scan2CAD's.
 
 ```
 S2CCompletion_annotations.json
 └── scene0000_00
     ├── id_scan              # ScanNet scene ID
     ├── id_alignment         # Scan2CAD alignment ID
-    ├── trs                  # Scene-level S2C transformation
+    ├── trs                  # scan -> Scan2CAD world transformation
     │   ├── translation      # [x, y, z]
     │   ├── rotation         # [qw, qx, qy, qz] quaternion
     │   └── scale            # [sx, sy, sz]
-    ├── n_aligned_models     # Number of CAD models in this scene
-    └── aligned_models       # List of CAD model annotation objects
+    ├── n_aligned_models     # number of CAD models in this scene
+    └── aligned_models       # one entry per CAD model
         └── [0..N]
             ├── id_cad            # ShapeNet model ID
             ├── catid_cad         # ShapeNet category ID
-            ├── sym               # Symmetry type (e.g. "__SYM_ROTATE_UP_2")
-            ├── trs               # Model-level transformation (same format as scene trs)
-            ├── bbox              # Oriented bounding box dimensions [dx, dy, dz]
-            ├── center            # Bounding box center [x, y, z]
-            ├── keypoints_cad     # Keypoints on CAD model
+            ├── sym               # symmetry type (e.g. "__SYM_ROTATE_UP_2")
+            ├── trs               # CAD -> world transformation (same format as the scene's)
+            ├── bbox              # half-extents of the CAD's bounding box, in CAD coordinates
+            ├── center            # centre of the CAD's bounding box, in CAD coordinates
+            ├── keypoints_cad     # keypoints on the CAD model
             │   ├── n_keypoints
-            │   └── position      # Flattened list of 3D points [x0,y0,z0, x1,y1,z1, ...]
-            ├── keypoints_scan    # Corresponding keypoints on scan
+            │   └── position      # flattened list of 3D points [x0,y0,z0, x1,y1,z1, ...]
+            ├── keypoints_scan    # corresponding keypoints on the scan
             │   ├── n_keypoints
             │   └── position
-            └── scannet_instance_id   # ← S2C-Completion key field
-                                      #   >= 0 : matched ScanNet instance ID
-                                      #   -1   : no match found
+            └── scannet_instance_id   # S2C-Completion: the matched ScanNet instance (>= 0), or -1 if none
 ```
 
-### Top-level Fields
+### Scene fields
 
 | Field | Type | Description |
-|-------|------|-------------|
-| `id_scan` | `string` | ScanNet scene identifier (e.g. `"scene0000_00"`) |
-| `id_alignment` | `string` | Scan2CAD alignment identifier |
-| `trs` | `object` | Scene-to-CAD coordinate transformation |
+|---|---|---|
+| `id_scan` | `string` | ScanNet scene ID (e.g. `"scene0000_00"`) |
+| `id_alignment` | `string` | Scan2CAD alignment ID |
+| `trs` | `object` | Transformation from the ScanNet scan to the Scan2CAD world frame |
 | `n_aligned_models` | `int` | Number of aligned CAD models in the scene |
-| `aligned_models` | `list` | Per-model annotation entries (see below) |
+| `aligned_models` | `list` | One entry per CAD model (below) |
 
-### Per-Model Fields
+### Model fields
 
 | Field | Type | Description |
-|-------|------|-------------|
+|---|---|---|
 | `id_cad` | `string` | ShapeNet model ID |
 | `catid_cad` | `string` | ShapeNet category ID |
-| `sym` | `string` | Rotational symmetry type of the object |
-| `trs` | `object` | 6-DoF transformation (translation, quaternion rotation, scale) |
-| `bbox` | `[float]` | Oriented bounding box half-extents |
-| `center` | `[float]` | Bounding box center in scene coordinates |
+| `sym` | `string` | Rotational symmetry of the object |
+| `trs` | `object` | Transformation from the CAD model to the world frame (translation, quaternion rotation, scale) |
+| `bbox` | `[float]` | Half-extents of the CAD's bounding box, in CAD coordinates |
+| `center` | `[float]` | Centre of the CAD's bounding box, in CAD coordinates |
 | `keypoints_cad` | `object` | Sparse 3D keypoints on the CAD model |
 | `keypoints_scan` | `object` | Corresponding keypoints on the scan |
-| `scannet_instance_id` | `int` | **S2C-Completion annotation**: ScanNet instance index (`-1` = unmatched) |
+| `scannet_instance_id` | `int` | **S2C-Completion:** the ScanNet instance the model is aligned to, in the numbering of the scene's `aggregation.json`; `-1` if none |
 
----
+## Annotation tool
 
-## Prerequisites & Environment Setup
+The scripts are kept as they were used to make the annotations, and are not maintained. They run inside the original
+research codebase: they import helpers from `utils.general_utils` (not included), read ScanNet preprocessed into
+`<scene>_inst_nostuff_v2.pth` files, and set their paths at the top of each script. They need ScanNet v2, ShapeNetCore
+v2, Scan2CAD's annotations, and `open3d trimesh torch numpy tqdm`.
 
-The annotation scripts require the following external datasets and Python packages.
+| Mode | Script | Strategy |
+|---|---|---|
+| Semi-automatic | `annotatator.py` | Overlap-based matching, with manual review of unclear cases |
+| Manual | `object_completion_annotatator.py` | Pick among up to 6 colour-coded candidates |
+| Merge | `combine_scene_annos.py` | Per-scene files into one annotation file |
 
-### Required Datasets
+### Semi-automatic (`annotatator.py`)
 
-- **ScanNet v2** — RGB-D scans with instance segmentation labels
-- **ShapeNet** — 3D CAD model repository
-- **Scan2CAD** — CAD model alignments to ScanNet scenes (`scan2cad_v2_annotations.json`)
+For each scene not yet annotated, the script:
 
-### Python Dependencies
-
-Install the required packages via pip:
-
-```bash
-pip install open3d trimesh torch numpy tqdm
-```
-
----
-
-## Annotation Tool
-
-### Semi-Automatic Annotation (`annotator.py`)
-
-This script automatically matches CAD models to ScanNet instances using voxel-overlap scoring, with a manual vetting step for ambiguous cases.
-
-**How it works:**
-
-1. Loads Scan2CAD alignments and ShapeNet taxonomy.
-2. For each unannotated scene:
-   - Loads the ScanNet point cloud and instance segmentation labels.
-   - Aligns the CAD models into scene coordinates using Scan2CAD transformations.
-   - For each CAD model, finds the **5 nearest ScanNet instances** (by center distance) of the matching category.
-   - Computes voxel overlap between the CAD model bounding box and each candidate instance.
-3. Applies automatic decisions based on overlap thresholds:
+1. Loads the scan, its instance labels, and the CAD models placed in the scene by Scan2CAD.
+2. For each CAD model, takes the 5 nearest ScanNet instances of the matching category (by centre distance).
+3. Computes the voxel overlap between the CAD's bounding box and each candidate, and decides:
 
    | Overlap | Action |
-   |---------|--------|
-   | ≥ 0.7 | **Auto-accept** — instance is matched automatically |
-   | < 0.05 | **Auto-discard** — no match assigned (`-1`) |
-   | 0.05 – 0.7 | **Manual review** — opens interactive Open3D window |
+   |---|---|
+   | ≥ 0.7 | accepted automatically |
+   | < 0.05 | discarded (`-1`) |
+   | 0.05–0.7 | manual review in an Open3D window: **W** accepts the candidate, **R** rejects it and shows the next |
 
-4. In the manual review window:
-   - **W** — Accept the current candidate as a match
-   - **R** — Reject and move to the next candidate
+The output is one JSON file per scene in `obj_completion_per_scene/`.
 
-**Output:** Per-scene JSON files saved to `obj_completion_per_scene/` with the naming pattern `s2c_v2_completion_scene{XXXX}_{YY}.json`.
+### Manual (`object_completion_annotatator.py`)
 
-**Run:**
-```bash
-python annotator.py
-```
+Same loading and alignment as above. For each CAD model, an Open3D window shows the CAD's bounding box in black and its
+6 nearest ScanNet instances in colours. One key picks the match:
 
----
+| Key | Colour |
+|---|---|
+| `1` | red |
+| `2` | green |
+| `3` | blue |
+| `4` | orange |
+| `5` | teal |
+| `6` | pink |
+| `R` | no match |
 
-### Fully Manual Annotation (`object_completion_annotator.py`)
+The output is the same: per-scene files in `obj_completion_per_scene/`. The 1,506 files of the release
+(`s2c_v2_completion_<scene>.json`) are included.
 
-This script provides a richer interactive annotation experience by displaying **up to 6 candidate instances simultaneously**, each rendered in a distinct color, allowing annotators to select the best match with a single keypress.
+### Merging (`combine_scene_annos.py`)
 
-**How it works:**
-
-1. Follows the same scene loading and alignment pipeline as `annotator.py`.
-2. For each CAD model, finds the **6 nearest ScanNet instances**.
-3. Opens an Open3D visualization window showing:
-   - The CAD model bounding box in **black**
-   - Up to 6 candidate ScanNet instances color-coded as:
-
-     | Key | Color | Instance |
-     |-----|-------|----------|
-     | `1` | Red | Candidate 1 |
-     | `2` | Green | Candidate 2 |
-     | `3` | Blue | Candidate 3 |
-     | `4` | Orange | Candidate 4 |
-     | `5` | Teal | Candidate 5 |
-     | `6` | Pink | Candidate 6 |
-     | `R` | — | Reject (no match) |
-
-
-**Output:** Same format and location as `annotator.py` — per-scene files in `obj_completion_per_scene/`.
-
-**Run:**
-```bash
-python object_completion_annotator.py
-```
-
----
-
-### Merging Per-Scene Annotations (`combine_scene_annos.py`)
-
-After annotating scenes with either script above, run this script to merge all per-scene JSON files into the final consolidated dataset file.
-
-**Run:**
-```bash
-python combine_scene_annos.py
-```
-
----
+Merges the per-scene files into one annotation file.
 
 ## Citation
 
-If you use this dataset or code please cite:
-
-```
-@inproceedings{kumarcaoa,
+```bibtex
+@inproceedings{kumar2026caoa,
   title={CAOA-Completion-Assisted Object-CAD Alignment},
   author={Kumar, Hiranya Garbha and Kamal, Minhas and Prabhakaran, Balakrishnan},
-  booktitle={Thirteenth International Conference on 3D Vision}
+  booktitle={2026 International Conference on 3D Vision (3DV)},
+  pages={427--436},
+  year={2026},
+  organization={IEEE},
+  doi={10.1109/3DV69130.2026.00047}
 }
 ```
+
+## License
+
+CC0 1.0 ([`LICENSE`](LICENSE)). ScanNet, ShapeNet and Scan2CAD remain under their own terms.
